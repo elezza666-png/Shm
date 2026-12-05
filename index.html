@@ -254,7 +254,18 @@
             </div>
             <div id="don-last-contribution" style="display:none;margin-top:8px;padding:10px 14px;background:#eef6f0;border-radius:10px;border-right:3px solid #1a5c38;font-size:13px;color:#1a5c38;"></div>
           </div>
-          <div class="form-group"><label>المبلغ (جنيه) *</label><input type="number" id="don-amount" placeholder="0.00" min="1"></div>
+          <div class="form-group" id="don-amount-group">
+            <div id="don-amount-single" style="display:flex;flex-direction:column;gap:6px;"><label>المبلغ (جنيه) *</label><input type="number" id="don-amount" placeholder="0.00" min="1"></div>
+            <button type="button" id="don-split-toggle" class="btn btn-outline btn-sm" style="margin-top:6px;align-self:flex-start;" onclick="toggleDonSplit()">➕ توزيع على أكتر من صندوق</button>
+          </div>
+          <div class="form-group span2" id="don-split-wrapper" style="display:none;background:#f6faf6;border:1px dashed var(--primary-light);border-radius:12px;padding:12px;">
+            <label>📁 توزيع المساهمة على الصناديق * <small style="color:var(--text-muted);">(مساهمة واحدة برسالة واحدة)</small></label>
+            <div id="don-split-lines"></div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px;">
+              <button type="button" class="btn btn-outline btn-sm" onclick="addDonSplitLine()">➕ إضافة صندوق</button>
+              <strong id="don-split-total" style="color:var(--primary);">الإجمالي: 0 ج</strong>
+            </div>
+          </div>
           <div class="form-group span2" id="don-general-desc-wrapper" style="display:none;">
             <label>بيان الإيراد * (مثال: بيع كرتون، فاعل خير مجهول)</label>
             <input type="text" id="don-general-desc" placeholder="أدخل تفاصيل هذا الإيراد">
@@ -1273,7 +1284,7 @@ function showLastContributionInfo(donorId){
   const daysAgo = Math.floor((Date.now()-new Date(last.date).getTime())/86400000);
   const whenTxt = daysAgo<=0 ? 'اليوم' : daysAgo===1 ? 'أمس' : `منذ ${daysAgo} يوم`;
   box.style.display='block';
-  box.innerHTML = `💚 آخر مساهمة: <strong>${last.amount.toLocaleString('ar-EG')} ج</strong> في <strong>${proj?proj.name:'مشروع محذوف'}</strong> — ${formatDate(last.date)} (${whenTxt}) · إجمالي مساهماته: ${txns.length} مرة`;
+  box.innerHTML = `💚 آخر مساهمة: <strong>${last.amount.toLocaleString('ar-EG')} ج</strong> في <strong>${proj?proj.name:'مشروع محذوف'}</strong> — ${formatDate(last.date)} (${whenTxt}) · إجمالي مساهماته: ${donationEventCount(txns)} مرة`;
 }
 
 function populateDonorSelect(elementId) {
@@ -1390,6 +1401,7 @@ function renderHomePage() {
 function selectProject(id) { selectedProject = db.projects.find(p=>p.id===id); document.getElementById('project-actions').style.display='block'; renderHomePage(); populateDonorSelect('don-donor'); document.getElementById('tab-donation').click(); setTimeout(()=>{ document.getElementById('project-actions').scrollIntoView({behavior:'smooth', block:'start'}); }, 50); }
 
 async function saveDonation(){
+  if(donSplitMode) return saveSplitDonation();
   if(!selectedProject) return toast('⚠️ اختر مشروعاً','error');
   const donorId = document.getElementById('don-donor').value, amount=parseFloat(document.getElementById('don-amount').value||'0'), date=document.getElementById('don-date').value, notes=document.getElementById('don-notes').value.trim();
   if(!donorId) return toast('⚠️ اختر المتبرع أو حدد إيراد عام','error'); if(!amount||amount<=0) return toast('⚠️ مبلغ خاطئ','error'); if(!date) return toast('⚠️ التاريخ','error');
@@ -1950,6 +1962,70 @@ function reviveDonorIfArchived(donorId){
   return false;
 }
 
+// ============================================================
+// 🧩 تسجيل مساهمة موزّعة على أكتر من صندوق (مساهمة واحدة = رسالة واحدة)
+// بتتسجل حركة لكل صندوق، وكلهم بنفس batchId عشان "عدد المرات" يعدّها مرة واحدة
+// ============================================================
+let donSplitMode=false;
+function donationEventCount(list){ return new Set(list.map(t=>t.batchId||t.id)).size; }
+function donSplitFundOptions(selected){
+  return db.projects.filter(p=>!p.isArchived || String(p.id)===String(selected))
+    .map(p=>'<option value="'+p.id+'"'+(String(p.id)===String(selected)?' selected':'')+'>'+mEsc(p.name)+(p.isPrivate?' 🔒':'')+'</option>').join('');
+}
+function addDonSplitLine(fundId, amount){
+  const box=document.getElementById('don-split-lines'); if(!box) return;
+  const div=document.createElement('div'); div.className='don-split-line'; div.style.cssText='display:flex;gap:8px;align-items:center;margin-bottom:8px;';
+  div.innerHTML='<select class="don-split-fund" style="flex:2;min-width:0;">'+donSplitFundOptions(fundId)+'</select>'
+    +'<input type="number" class="don-split-amt" min="1" placeholder="المبلغ" style="flex:1;min-width:0;" oninput="updateDonSplitTotal()" value="'+(amount||'')+'">'
+    +'<button type="button" class="btn btn-outline btn-sm" style="padding:4px 8px;" title="حذف السطر" onclick="removeDonSplitLine(this)">✖</button>';
+  box.appendChild(div); updateDonSplitTotal();
+}
+function removeDonSplitLine(btn){
+  const box=document.getElementById('don-split-lines');
+  if(box.children.length<=2) return toast('⚠️ لازم سطرين على الأقل — للتبرع لصندوق واحد ارجعي للتسجيل العادي','error');
+  btn.parentElement.remove(); updateDonSplitTotal();
+}
+function updateDonSplitTotal(){
+  let s=0; document.querySelectorAll('#don-split-lines .don-split-amt').forEach(i=>{ const v=parseFloat(i.value); if(v>0) s+=v; });
+  const el=document.getElementById('don-split-total'); if(el) el.textContent='الإجمالي: '+s.toLocaleString('ar-EG')+' ج';
+}
+function toggleDonSplit(){
+  donSplitMode=!donSplitMode;
+  document.getElementById('don-amount-single').style.display = donSplitMode ? 'none' : 'flex';
+  document.getElementById('don-split-wrapper').style.display = donSplitMode ? 'block' : 'none';
+  document.getElementById('don-split-toggle').textContent = donSplitMode ? '↩️ تبرع لصندوق واحد' : '➕ توزيع على أكتر من صندوق';
+  if(donSplitMode){
+    document.getElementById('don-split-lines').innerHTML='';
+    const first=selectedProject?selectedProject.id:null;
+    addDonSplitLine(first, document.getElementById('don-amount').value);   // السطر الأول: الصندوق المفتوح (والمبلغ لو كان مكتوب)
+    const other=db.projects.find(p=>!p.isArchived && p.id!==first); addDonSplitLine(other?other.id:first,'');
+  }
+}
+async function saveSplitDonation(){
+  const donorId=document.getElementById('don-donor').value, date=document.getElementById('don-date').value, notes=document.getElementById('don-notes').value.trim();
+  if(!donorId) return toast('⚠️ اختر المتبرع أو حدد إيراد عام','error'); if(!date) return toast('⚠️ التاريخ','error');
+  let finalDesc='', parsedDonorId=null, donor=null;
+  if(donorId==='general'){ finalDesc=document.getElementById('don-general-desc').value.trim(); if(!finalDesc) return toast('⚠️ أدخل بيان الإيراد العام','error'); parsedDonorId='general'; }
+  else { donor=db.donors.find(d=>d.id===parseInt(donorId)); if(!donor) return; parsedDonorId=donor.id; finalDesc='مساهمة'; }
+  const lines=[...document.querySelectorAll('#don-split-lines .don-split-line')].map(l=>({projectId:parseInt(l.querySelector('.don-split-fund').value), amount:parseFloat(l.querySelector('.don-split-amt').value||'0')}));
+  if(lines.length<2 || lines.some(l=>!(l.amount>0) || !db.projects.some(p=>p.id===l.projectId))) return toast('⚠️ أكملي الصندوق والمبلغ في كل سطر','error');
+  if(new Set(lines.map(l=>l.projectId)).size!==lines.length) return toast('⚠️ نفس الصندوق متكرر — اجمعي المبلغين في سطر واحد','error');
+  const total=lines.reduce((s,l)=>s+l.amount,0), baseId=Date.now();
+  const txs=lines.map((l,i)=>({id:baseId+i, type:'donation', projectId:l.projectId, donorId:parsedDonorId, amount:l.amount, date, notes, desc:finalDesc, batchId:baseId}));
+  const revived = parsedDonorId!=='general' ? reviveDonorIfArchived(parsedDonorId) : false;
+  txs.forEach(t=>db.transactions.push(t)); await saveDB();   // حفظ واحد لكل الحركات (كلها أو ولا واحدة)
+
+  document.getElementById('don-amount').value=''; document.getElementById('don-notes').value=''; document.getElementById('don-general-desc').value=''; document.getElementById('don-general-desc-wrapper').style.display='none';
+  document.getElementById('don-donor-search').value=''; document.getElementById('don-donor').value=''; document.getElementById('don-date').value=new Date().toISOString().split('T')[0];
+  document.getElementById('don-last-contribution').style.display='none';
+  toggleDonSplit(); // رجوع للتسجيل العادي
+  toast('✅ تم تسجيل مساهمة موزّعة على '+txs.length+' صناديق — الإجمالي '+total.toLocaleString('ar-EG')+' ج'+(revived?' — والمتبرع رجع من الأرشيف ↩️':''),'success');
+  if(parsedDonorId!=='general'){
+    const splits=txs.map(t=>({project:db.projects.find(p=>p.id===t.projectId), amount:t.amount, txId:t.id}));
+    setTimeout(()=>showWhatsAppModal(donor, total, date, splits[0].project, txs[0].id, splits), 300);
+  }
+}
+
 function renderAll() {
   renderDonorsTable();
   renderProjectsTable();
@@ -1961,10 +2037,11 @@ function renderAll() {
   if(document.getElementById('page-monthly')?.classList.contains('active')) renderMonthlyPage();
 }
 
-function showWhatsAppModal(donor, amount, date, project, currentTxId){
+function showWhatsAppModal(donor, amount, date, project, currentTxId, splits){
   const donorTxns = db.transactions.filter(t => t.type === 'donation' && t.donorId === donor.id);
   const totalContributions = donorTxns.reduce((sum, t) => sum + t.amount, 0);
-  const pastDons = donorTxns.filter(t => t.id !== currentTxId).sort((a,b) => new Date(b.date) - new Date(a.date)).slice(0, 6);
+  const excludeIds = new Set(splits && splits.length ? splits.map(s=>s.txId) : [currentTxId]);
+  const pastDons = donorTxns.filter(t => !excludeIds.has(t.id)).sort((a,b) => new Date(b.date) - new Date(a.date)).slice(0, 6);
       
   let lastDonsText = '';
   if(pastDons.length > 0){ 
@@ -1978,7 +2055,10 @@ function showWhatsAppModal(donor, amount, date, project, currentTxId){
     .forEach(t=>{totalsMap[t.donorId]=(totalsMap[t.donorId]||0)+t.amount;});
   const rank = Object.entries(totalsMap).sort((a,b)=>b[1]-a[1]).findIndex(([id])=>String(id)===String(donor.id))+1;
   const rankText = rank>0 ? `\n🏅 ترتيبك بين المساهمين: المركز ${rank}` : '';
-  const countText = `\n🔢 عدد مساهماتكم: ${donorTxns.length} مرة`;
+  const countText = `\n🔢 عدد مساهماتكم: ${donationEventCount(donorTxns)} مرة`;
+  const detailsText = (splits && splits.length>1)
+    ? '📌 توزيع المساهمة:\n' + splits.map(s=>`   • ${s.project?s.project.name:'صندوق محذوف'}: ${s.amount.toLocaleString('ar-EG')} جنيه`).join('\n') + `\n💵 إجمالي المبلغ: ${amount.toLocaleString('ar-EG')} جنيه`
+    : `📌 المشروع: ${project.name}\n💵 المبلغ: ${amount.toLocaleString('ar-EG')} جنيه`;
   const msg=`السلام عليكم ورحمة الله وبركاته 🌿
 
 ${titlePrefix} ${donor.name}
@@ -1986,8 +2066,7 @@ ${titlePrefix} ${donor.name}
 
 ✅ تم استلام مساهمتكم الكريمة بنجاح
 ━━━━━━━━━━━━━━━━━━━━
-📌 المشروع: ${project.name}
-💵 المبلغ: ${amount.toLocaleString('ar-EG')} جنيه
+${detailsText}
 📅 التاريخ: ${formatDate(date)}
 ━━━━━━━━━━━━━━━━━━━━
 💰 إجمالي مساهماتكم: ${totalContributions.toLocaleString('ar-EG')} جنيه${countText}${rankText}
@@ -2476,9 +2555,9 @@ function generateTopDonorsReport() {
 
   sorted.forEach((item,idx)=>{
     const pct=overallTotal>0?item.total/overallTotal:0;
-    const txCount=db.transactions.filter(t=>t.type==='donation'
+    const txCount=donationEventCount(db.transactions.filter(t=>t.type==='donation'
       &&String(t.donorId)===String(item.donor.id)
-      &&last6Keys.some(k=>t.date&&t.date.startsWith(k))).length;
+      &&last6Keys.some(k=>t.date&&t.date.startsWith(k))));
 
     // بطاقة
     ctx.shadowColor='rgba(0,0,0,0.07)'; ctx.shadowBlur=10; ctx.shadowOffsetY=4;
@@ -2541,7 +2620,7 @@ function openDonorCardSearch() {
 
   const items=db.donors.map(d=>{
     const total=db.transactions.filter(t=>t.type==='donation'&&String(t.donorId)===String(d.id)).reduce((s,t)=>s+t.amount,0);
-    const count=db.transactions.filter(t=>t.type==='donation'&&String(t.donorId)===String(d.id)).length;
+    const count=donationEventCount(db.transactions.filter(t=>t.type==='donation'&&String(t.donorId)===String(d.id)));
     return `<div class="dcs-row" onclick="drawDonorCard('${d.id}')"
       style="padding:12px 16px;border-bottom:1px solid var(--border);cursor:pointer;display:flex;justify-content:space-between;align-items:center;"
       onmouseover="this.style.background='#f0f7f0'" onmouseout="this.style.background=''">
@@ -2585,7 +2664,7 @@ function drawDonorCard(donorId) {
   // نسبة المساهمة: من إجمالي مساهمات المساهمين المسجلين فقط، بدون التبرع العام (نفس القاعدة في كل التقارير)
   const overallTotal = db.transactions.filter(t=>t.type==='donation' && t.donorId && t.donorId!=='general').reduce((s,t)=>s+t.amount,0);
   const pct = overallTotal>0?Math.round(total/overallTotal*100):0;
-  const count = txns.length;
+  const count = donationEventCount(txns);
   const firstDate = txns.length ? txns[0].date : '';
   const lastDate  = txns.length ? txns[txns.length-1].date : '';
 
@@ -2768,6 +2847,11 @@ function resendWaFromStmt(txId) {
   const tx=db.transactions.find(t=>t.id===txId); if(!tx) return toast('⚠️ لم يُعثر على الحركة','error');
   const donor=db.donors.find(d=>d.id===tx.donorId); if(!donor) return toast('⚠️ لم يُعثر على المتبرع','error');
   const project=db.projects.find(p=>p.id===tx.projectId); if(!project) return toast('⚠️ لم يُعثر على المشروع','error');
+  const batch = tx.batchId ? db.transactions.filter(t=>t.batchId===tx.batchId && t.type==='donation' && t.donorId===tx.donorId) : [];
+  if(batch.length>1){
+    const splits=batch.map(t=>({project:db.projects.find(p=>p.id===t.projectId), amount:t.amount, txId:t.id}));
+    return showWhatsAppModal(donor, batch.reduce((s,t)=>s+t.amount,0), tx.date, project, tx.id, splits);
+  }
   showWhatsAppModal(donor, tx.amount, tx.date, project, tx.id);
 }
 
