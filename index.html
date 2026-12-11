@@ -1558,7 +1558,12 @@ function addMonthKeepDay(dateStr, anchorDay){
   const day=Math.min(anchorDay||a[2], last);
   return ny+'-'+String(nm).padStart(2,'0')+'-'+String(day).padStart(2,'0');
 }
-function monthlyLabel(m){ return getPrivacyDesc({type:'expense', desc:m.desc, beneficiaryId:m.beneficiaryId}) || '—'; }
+function monthlyLabel(m){
+  // صفحة الشهرية للاستخدام الداخلي: اسم المستفيد دايماً (الكود بس في التقارير عبر getPrivacyDesc)
+  const b=m.beneficiaryId?(db.beneficiaries||[]).find(x=>String(x.id)===String(m.beneficiaryId)):null;
+  if(b&&b.name) return m.desc?`${m.desc} — ${b.name}`:b.name;
+  return getPrivacyDesc({type:'expense', desc:m.desc, beneficiaryId:m.beneficiaryId}) || '—';
+}
 
 function fillMonthlyFundSelect(selId, selected){
   const sel=document.getElementById(selId); if(!sel) return;
@@ -1576,7 +1581,7 @@ function renderMonthlyPage(){
   });
   const fundSel=document.getElementById('mon-project'); if(!fundSel) return;
   fillMonthlyFundSelect('mon-project', fundSel.value); // يحافظ على اختيارك لو وصل تحديث من Firebase وانتِ بتكتبي
-  populateBeneficiarySelect('mon-beneficiary');
+  populateBeneficiarySelect('mon-beneficiary',true);
   const dEl=document.getElementById('mon-date'); if(dEl && !dEl.value) dEl.value=todayStr();
 
   const today=dayNum(todayStr());
@@ -1661,7 +1666,7 @@ async function confirmPayMonthly(){
 function openEditMonthly(id){
   const m=(db.monthly||[]).find(x=>x.id===id); if(!m) return;
   document.getElementById('mon-edit-id').value=id;
-  populateBeneficiarySelect('mon-edit-beneficiary');
+  populateBeneficiarySelect('mon-edit-beneficiary',true);
   document.getElementById('mon-edit-beneficiary').value=m.beneficiaryId||'';
   document.getElementById('mon-edit-desc').value=m.desc||'';
   document.getElementById('mon-edit-amount').value=m.amount;
@@ -3087,14 +3092,14 @@ function getBenLabel(benId) {
   return b.showName ? b.name : b.code;
 }
 
-function populateBeneficiarySelect(selectId) {
+function populateBeneficiarySelect(selectId, forceName) {
   if(!db.beneficiaries) db.beneficiaries=[];
   const sel=document.getElementById(selectId || 'exp-beneficiary');
   if(!sel) return;
   const cur=sel.value;
   sel.innerHTML='<option value="">-- بدون مستفيد --</option>';
   db.beneficiaries.forEach(b=>{
-    sel.innerHTML+=`<option value="${b.id}">${b.showName?b.name:b.code} (${b.code})</option>`;
+    sel.innerHTML+=`<option value="${b.id}">${(forceName||b.showName)&&b.name?b.name:b.code} (${b.code})</option>`;
   });
   if(cur) sel.value=cur;
 }
