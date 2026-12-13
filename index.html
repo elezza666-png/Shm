@@ -690,6 +690,12 @@
   </div>
 
   <div class="card">
+    <div class="card-title">🔐 حساب الدخول</div>
+    <p style="font-size:13px;color:#666;margin-bottom:10px;">مسجّلة دخول بـ: <strong id="auth-user-label" dir="ltr">—</strong></p>
+    <button class="btn btn-outline" onclick="doLogout()">🚪 تسجيل خروج</button>
+  </div>
+
+  <div class="card">
     <div class="card-title">🕐 نسخ تلقائية محفوظة على هذا الجهاز</div>
     <p style="font-size:13px;color:var(--text-muted);margin-bottom:14px;">البرنامج بياخد نسخة تلقائية من كل البيانات أول مرة تفتحيه فيها كل يوم، ويحتفظ بآخر 7 أيام. دي شبكة أمان إضافية، لكن التحميل اليدوي فوق برضه أضمن (بيحفظ برة الجهاز).</p>
     <div id="local-snapshots-list"><div class="empty" style="padding:20px;">جاري التحميل...</div></div>
@@ -798,6 +804,19 @@
 <div id="print-area"></div>
 <canvas id="export-canvas"></canvas>
 <div class="toast" id="toast"></div>
+
+<div id="auth-overlay" style="display:none;position:fixed;top:0;left:0;right:0;bottom:0;z-index:99999;background:linear-gradient(160deg,#0d3b24,#1b5e3b);align-items:center;justify-content:center;padding:20px;direction:rtl;">
+  <div style="background:#fff;border-radius:18px;padding:26px 22px;width:100%;max-width:360px;box-shadow:0 10px 40px rgba(0,0,0,.35);text-align:center;">
+    <div style="font-size:42px;">🔐</div>
+    <div style="font-size:19px;font-weight:bold;color:#1a5c38;margin:6px 0 4px;">نظام إدارة التبرعات</div>
+    <div style="font-size:13px;color:#777;margin-bottom:16px;">سجّلي الدخول عشان تفتحي البيانات</div>
+    <input id="auth-email" type="email" autocomplete="username" placeholder="البريد الإلكتروني" dir="ltr" style="width:100%;box-sizing:border-box;padding:12px;border:1px solid #ccc;border-radius:10px;font-size:15px;margin-bottom:10px;">
+    <input id="auth-pass" type="password" autocomplete="current-password" placeholder="كلمة المرور" dir="ltr" onkeydown="if(event.key==='Enter')doLogin()" style="width:100%;box-sizing:border-box;padding:12px;border:1px solid #ccc;border-radius:10px;font-size:15px;">
+    <div id="auth-msg" style="min-height:20px;color:#c0392b;font-size:13px;margin:10px 0;"></div>
+    <button id="auth-btn" class="btn btn-success" style="width:100%;" onclick="doLogin()">دخول</button>
+    <div style="margin-top:14px;"><a href="#" onclick="doResetPassword();return false;" style="font-size:13px;color:#1a5c38;">نسيتي كلمة المرور؟</a></div>
+  </div>
+</div>
 
 <script>
 // ==========================================
@@ -941,14 +960,16 @@ function loadDB() {
 }
 
 function _connectFirebase() {
-  if(typeof firebase !== 'undefined' && typeof firebase.database === 'function') { _initFB(); return; }
+  if(typeof firebase !== 'undefined' && typeof firebase.database === 'function' && typeof firebase.auth === 'function') { _initFB(); return; }
   function addScript(src, cb) {
     const s = document.createElement('script'); s.src = src; s.async = true;
     s.onload = cb; s.onerror = ()=>setStatus('خطأ SDK 🔴', true);
     document.head.appendChild(s);
   }
   addScript('https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js', ()=>{
-    addScript('https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js', _initFB);
+    addScript('https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js', ()=>{
+      addScript('https://www.gstatic.com/firebasejs/8.10.1/firebase-auth.js', _initFB);
+    });
   });
 }
 
@@ -956,6 +977,20 @@ function _initFB() {
   try {
     if(!fbInitialized) { if(!firebase.apps.length) firebase.initializeApp(firebaseConfig); fbInitialized=true; }
     firebase.database().ref('.info/connected').on('value', s => setStatus(s.val()?'متصل 🟢':'محلي 🟡', !s.val()));
+    // المزامنة ما تبدأش غير بعد تسجيل الدخول (قواعد Firebase مقفولة على حساب صاحبة النظام)
+    firebase.auth().onAuthStateChanged(user => {
+      const lbl=document.getElementById('auth-user-label'); if(lbl) lbl.textContent = user ? (user.email||'—') : '—';
+      if(user){ hideLoginScreen(); _startSync(); }
+      else { _stopSync(); showLoginScreen(); }
+    });
+  } catch(e) { console.warn('FB init:', e.message); setStatus('محلي 🟡', true); }
+}
+
+let fbReady = false, fbSyncStarted = false;
+function _startSync() {
+  if(fbSyncStarted) return;
+  fbSyncStarted = true; fbReady = true;
+  try {
     firebase.database().ref('charity_db').on('value', snap => {
       const data = snap.val();
       if(!data) return;
@@ -971,15 +1006,69 @@ function _initFB() {
       setStatus('متصل 🟢', false);
       // تحديث صفحة القرض إن كانت مفتوحة
       if(document.getElementById('page-qard')?.classList.contains('active')) renderQardPage();
-    }, err => { console.warn('FB:', err.message); setStatus('محلي 🟡', true); });
-  } catch(e) { console.warn('FB init:', e.message); setStatus('محلي 🟡', true); }
+    }, err => {
+      console.warn('FB:', err.message);
+      if(err && err.code==='PERMISSION_DENIED'){ setStatus('غير مصرّح 🔴', true); toast('⚠️ الحساب ده مش مصرّح له بالدخول للبيانات','error'); }
+      else setStatus('محلي 🟡', true);
+    });
+  } catch(e) { console.warn('FB sync:', e.message); setStatus('محلي 🟡', true); }
+}
+
+function _stopSync() {
+  fbReady = false;
+  if(fbSyncStarted){ try{ firebase.database().ref('charity_db').off(); }catch(e){} fbSyncStarted = false; }
+}
+
+function showLoginScreen() {
+  const o=document.getElementById('auth-overlay'); if(!o) return;
+  o.style.display='flex';
+  const m=document.getElementById('auth-msg'); if(m) m.textContent='';
+  const em=document.getElementById('auth-email'); if(em && !em.value) setTimeout(()=>{ try{em.focus();}catch(e){} },100);
+}
+function hideLoginScreen() {
+  const o=document.getElementById('auth-overlay'); if(o) o.style.display='none';
+  const p=document.getElementById('auth-pass'); if(p) p.value='';
+}
+function authErrMsg(e) {
+  const c=(e&&e.code)||'';
+  if(c==='auth/wrong-password'||c==='auth/invalid-credential'||c==='auth/invalid-login-credentials') return 'البريد أو كلمة المرور غلط';
+  if(c==='auth/user-not-found') return 'مفيش حساب بالبريد ده';
+  if(c==='auth/invalid-email') return 'شكل البريد الإلكتروني غلط';
+  if(c==='auth/too-many-requests') return 'محاولات كتير، استني شوية وجرّبي تاني';
+  if(c==='auth/network-request-failed') return 'مفيش اتصال بالإنترنت';
+  if(c==='auth/user-disabled') return 'الحساب ده متوقف';
+  if(c==='auth/operation-not-allowed') return 'تسجيل الدخول بالبريد مش مفعّل في Firebase';
+  return 'تعذّر تسجيل الدخول' + (c?(' ('+c+')'):'');
+}
+async function doLogin() {
+  const em=document.getElementById('auth-email').value.trim(), pw=document.getElementById('auth-pass').value;
+  const msg=document.getElementById('auth-msg'), btn=document.getElementById('auth-btn');
+  msg.style.color='#c0392b'; msg.textContent='';
+  if(!em||!pw){ msg.textContent='اكتبي البريد وكلمة المرور'; return; }
+  if(typeof firebase==='undefined' || !fbInitialized){ msg.textContent='الخدمة لسه ما اتحمّلتش، تأكدي من الإنترنت وجرّبي تاني'; return; }
+  btn.disabled=true;
+  try { await firebase.auth().signInWithEmailAndPassword(em,pw); }
+  catch(e){ msg.textContent=authErrMsg(e); }
+  btn.disabled=false;
+}
+async function doResetPassword() {
+  const em=document.getElementById('auth-email').value.trim(), msg=document.getElementById('auth-msg');
+  msg.style.color='#c0392b';
+  if(!em){ msg.textContent='اكتبي البريد الإلكتروني الأول وبعدين اضغطي «نسيتي»'; return; }
+  if(typeof firebase==='undefined' || !fbInitialized){ msg.textContent='الخدمة لسه ما اتحمّلتش، جرّبي بعد شوية'; return; }
+  try { await firebase.auth().sendPasswordResetEmail(em); msg.style.color='#1a5c38'; msg.textContent='اتبعت لينك تغيير كلمة المرور على بريدك'; }
+  catch(e){ msg.textContent=authErrMsg(e); }
+}
+async function doLogout() {
+  if(!confirm('تسجيل الخروج؟ هتحتاجي تدخلي بالبريد وكلمة المرور تاني.')) return;
+  try { await firebase.auth().signOut(); } catch(e){ toast('⚠️ تعذّر تسجيل الخروج','error'); }
 }
 
 async function saveDB() {
   try { localStorage.setItem('charity_db_v5', JSON.stringify(db)); } catch(e){}
   rotateLocalSnapshots();
   renderAll();
-  if(!fbInitialized || typeof firebase==='undefined') return;
+  if(!fbInitialized || !fbReady || typeof firebase==='undefined') return;
   setPending(+1);
   try {
     await firebase.database().ref('charity_db').update({
