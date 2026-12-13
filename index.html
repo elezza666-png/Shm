@@ -691,7 +691,7 @@
 
   <div class="card">
     <div class="card-title">🔐 حساب الدخول</div>
-    <p style="font-size:13px;color:#666;margin-bottom:10px;">مسجّلة دخول بـ: <strong id="auth-user-label" dir="ltr">—</strong></p>
+    <p style="font-size:13px;color:#666;margin-bottom:10px;">مسجّلة دخول بـ: <strong id="auth-user-label" dir="ltr">—</strong><br><small style="color:#888;">معرّف الحساب (UID): <span id="auth-uid-label" dir="ltr" style="user-select:all;">—</span></small></p>
     <button class="btn btn-outline" onclick="doLogout()">🚪 تسجيل خروج</button>
   </div>
 
@@ -814,6 +814,8 @@
     <input id="auth-pass" type="password" autocomplete="current-password" placeholder="كلمة المرور" dir="ltr" onkeydown="if(event.key==='Enter')doLogin()" style="width:100%;box-sizing:border-box;padding:12px;border:1px solid #ccc;border-radius:10px;font-size:15px;">
     <div id="auth-msg" style="min-height:20px;color:#c0392b;font-size:13px;margin:10px 0;"></div>
     <button id="auth-btn" class="btn btn-success" style="width:100%;" onclick="doLogin()">دخول</button>
+    <div style="margin:12px 0 8px;font-size:12px;color:#999;">— أو —</div>
+    <button id="auth-google-btn" class="btn btn-outline" style="width:100%;" onclick="doGoogleLogin()">🔵 الدخول بحساب Google</button>
     <div style="margin-top:14px;"><a href="#" onclick="doResetPassword();return false;" style="font-size:13px;color:#1a5c38;">نسيتي كلمة المرور؟</a></div>
   </div>
 </div>
@@ -978,8 +980,10 @@ function _initFB() {
     if(!fbInitialized) { if(!firebase.apps.length) firebase.initializeApp(firebaseConfig); fbInitialized=true; }
     firebase.database().ref('.info/connected').on('value', s => setStatus(s.val()?'متصل 🟢':'محلي 🟡', !s.val()));
     // المزامنة ما تبدأش غير بعد تسجيل الدخول (قواعد Firebase مقفولة على حساب صاحبة النظام)
+    try { firebase.auth().getRedirectResult().catch(e=>{ const m=document.getElementById('auth-msg'); if(m){ m.style.color='#c0392b'; m.textContent=authErrMsg(e); } }); } catch(e){}
     firebase.auth().onAuthStateChanged(user => {
-      const lbl=document.getElementById('auth-user-label'); if(lbl) lbl.textContent = user ? (user.email||'—') : '—';
+      const lbl=document.getElementById('auth-user-label'); if(lbl) lbl.textContent = user ? (user.email||user.displayName||'—') : '—';
+      const ulb=document.getElementById('auth-uid-label'); if(ulb) ulb.textContent = user ? (user.uid||'—') : '—';
       if(user){ hideLoginScreen(); _startSync(); }
       else { _stopSync(); showLoginScreen(); }
     });
@@ -1037,6 +1041,9 @@ function authErrMsg(e) {
   if(c==='auth/too-many-requests') return 'محاولات كتير، استني شوية وجرّبي تاني';
   if(c==='auth/network-request-failed') return 'مفيش اتصال بالإنترنت';
   if(c==='auth/user-disabled') return 'الحساب ده متوقف';
+  if(c==='auth/popup-closed-by-user'||c==='auth/cancelled-popup-request') return 'اتقفلت نافذة الدخول قبل ما تكمل';
+  if(c==='auth/unauthorized-domain') return 'الدومين مش مضاف في Firebase (Authorized domains)';
+  if(c==='auth/account-exists-with-different-credential') return 'في حساب بنفس الإيميل بطريقة تانية، ادخلي بالإيميل وكلمة المرور';
   if(c==='auth/operation-not-allowed') return 'تسجيل الدخول بالبريد مش مفعّل في Firebase';
   return 'تعذّر تسجيل الدخول' + (c?(' ('+c+')'):'');
 }
@@ -1049,6 +1056,23 @@ async function doLogin() {
   btn.disabled=true;
   try { await firebase.auth().signInWithEmailAndPassword(em,pw); }
   catch(e){ msg.textContent=authErrMsg(e); }
+  btn.disabled=false;
+}
+async function doGoogleLogin() {
+  const msg=document.getElementById('auth-msg'), btn=document.getElementById('auth-google-btn');
+  msg.style.color='#c0392b'; msg.textContent='';
+  if(typeof firebase==='undefined' || !fbInitialized){ msg.textContent='الخدمة لسه ما اتحمّلتش، تأكدي من الإنترنت وجرّبي تاني'; return; }
+  btn.disabled=true;
+  try {
+    const provider=new firebase.auth.GoogleAuthProvider();
+    provider.setCustomParameters({prompt:'select_account'});
+    try { await firebase.auth().signInWithPopup(provider); }
+    catch(e){
+      // لو النافذة المنبثقة ما اشتغلتش (بعض الموبايلات/التطبيق المثبّت) نجرّب التحويل
+      if(e && (e.code==='auth/popup-blocked' || e.code==='auth/operation-not-supported-in-this-environment')){ await firebase.auth().signInWithRedirect(provider); return; }
+      throw e;
+    }
+  } catch(e){ msg.textContent=authErrMsg(e); }
   btn.disabled=false;
 }
 async function doResetPassword() {
